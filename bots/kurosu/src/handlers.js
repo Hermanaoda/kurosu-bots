@@ -14,7 +14,7 @@ const COMMANDS = {
   quiz: 'quiz', langue: 'lang', lang: 'lang', pays: 'country', country: 'country', apropos: 'about', about: 'about',
 };
 
-/** « /film@bot_aTY4UTzr Dune » → { name: 'movie', arg: 'Dune' } ; texte libre → { name: 'movie', arg: texte }. */
+/** « /film@bot_aTYUTzr Dune » → { name: 'movie', arg: 'Dune' } ; texte libre → { name: 'movie', arg: texte }. */
 function parseCommand(text) {
   const s = String(text || '').trim();
   if (!s) return null;

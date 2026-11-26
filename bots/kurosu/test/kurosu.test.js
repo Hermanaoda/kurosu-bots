@@ -45,7 +45,7 @@ function setup(over = {}) {
 
 test('parseCommand : commandes, suffixe @bot, texte libre', () => {
   assert.deepEqual(parseCommand('/film Black Panther'), { name: 'movie', arg: 'Black Panther' });
-  assert.deepEqual(parseCommand('/FILM@bot_aTY4UTzr Dune'), { name: 'movie', arg: 'Dune' });
+  assert.deepEqual(parseCommand('/FILM@bot_aTYUTzr Dune'), { name: 'movie', arg: 'Dune' });
   assert.deepEqual(parseCommand('/ou_voir Dune'), { name: 'where', arg: 'Dune' });
   assert.deepEqual(parseCommand('Dune'), { name: 'free', arg: 'Dune' });
   assert.equal(parseCommand('/zzz').name, 'unknown');

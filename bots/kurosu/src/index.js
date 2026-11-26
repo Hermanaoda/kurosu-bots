@@ -5,7 +5,7 @@
 const path = require('node:path');
 const { GPChatBot, button, ignoreOtherBotsCommands } = require('@gpchat/bot');
 // Nom du bot : en groupe, « /commande@autre_bot » ne le concerne pas (voir ignoreOtherBotsCommands).
-const BOT_USERNAME = process.env.BOT_USERNAME || 'bot_aTY4UTzr';
+const BOT_USERNAME = process.env.BOT_USERNAME || 'bot_aTYUTzr';
 const { createOps } = require('@gpchat/bot-ops');
 const { Tmdb, Omdb } = require('./tmdb');
 const { Store } = require('./store');

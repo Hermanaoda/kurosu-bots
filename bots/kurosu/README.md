@@ -1,4 +1,4 @@
-# Kurosu (`@bot_aTY4UTzr`)
+# Kurosu (`@bot_aTYUTzr`)
 
 Le bot GPChat de [Kurosu](https://github.com/Hermanaoda/kurosu) : **que regarder ce soir, selon l'envie**. Dérivé de **Ciné Club** (`bots/cinema`, licence MIT), dont il garde toutes les fonctions : fiches de films avec affiche, notes **IMDb / Rotten Tomatoes / Metacritic**, acteurs, tendances, sorties, **où regarder** (streaming par pays), comparaison, quiz et liste « à voir ». Français et anglais.
 
