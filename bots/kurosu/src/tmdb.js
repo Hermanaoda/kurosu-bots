@@ -42,13 +42,15 @@ class Tmdb {
 
   searchMovie(query, language) { return this.get('/search/movie', { query, language, include_adult: false }).then((r) => r.results || []); }
   searchPerson(query, language) { return this.get('/search/person', { query, language, include_adult: false }).then((r) => r.results || []); }
-  movie(id, language) { return this.get(`/movie/${id}`, { language, append_to_response: 'credits,videos,watch/providers,external_ids' }); }
+  movie(id, language) { return this.get(`/movie/${id}`, { language, append_to_response: 'credits,videos,watch/providers,external_ids,release_dates' }); }
   person(id, language) { return this.get(`/person/${id}`, { language, append_to_response: 'movie_credits' }); }
   trending(language) { return this.get('/trending/movie/week', { language }).then((r) => r.results || []); }
   upcoming(language, region) { return this.get('/movie/upcoming', { language, region }).then((r) => r.results || []); }
   similar(id, language) { return this.get(`/movie/${id}/similar`, { language }).then((r) => r.results || []); }
   /** Dates de sortie par pays (types : 1 avant-première, 2 limitée, 3 cinéma, 4 numérique, 5 physique, 6 TV). */
   releaseDates(id) { return this.get(`/movie/${id}/release_dates`).then((r) => r.results || []); }
+  /** Plateformes de streaming suivies (JustWatch) dans un pays, par ordre d'importance. */
+  regionProviders(region) { return this.get('/watch/providers/movie', { watch_region: region }).then((r) => (r.results || []).sort((a, b) => (a.display_priorities?.[region] ?? a.display_priority ?? 99) - (b.display_priorities?.[region] ?? b.display_priority ?? 99))); }
   discover(params) { return this.get('/discover/movie', { include_adult: false, sort_by: 'popularity.desc', ...params }).then((r) => r.results || []); }
 
   static poster(path, size = 'w500') { return path ? `${IMG}/${size}${path}` : ''; }

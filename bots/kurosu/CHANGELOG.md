@@ -15,4 +15,6 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) · versionnage
 - Listes pensées pour le téléphone : boutons numérotés 1️⃣…🔟 (4 par ligne) au lieu de titres coupés ; le titre complet reste dans le texte. Recherche ambiguë, tendances, similaires, envies et fiches d'acteur.
 - `/bientot` : sorties au cinéma **dans le pays de l'utilisateur**, avec la date (« ven. 18 déc. », « demain »), triées par date sur 45 jours ; les ressorties de vieux films sont exclues.
 - Notes : masquées sous 50 votes (films pas encore sortis), décimale à la française (7,9).
+- « Où voir » indique aussi le **cinéma** : sortie à venir (« Sortie au cinéma : mer. 16 déc. · dans 20 j ») ou récente (« probablement encore en salle ») ; « Pas encore disponible en streaming » au lieu de « aucune offre » ; lien des offres en bouton ; sans offre, rappel des plateformes suivies dans le pays. Plus de conseil trompeur de changer de pays.
+- Pays sans calendrier de sorties dans TMDB (Cameroun, Sénégal…) : `/bientot` et « Où voir » utilisent le calendrier d'un pays de référence (France pour l'Afrique francophone, sinon États-Unis), annoncé clairement.
 - Journal de debug des événements (type, commande, bouton ; jamais le texte libre ni l'identifiant).

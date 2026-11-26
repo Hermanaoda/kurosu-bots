@@ -110,15 +110,66 @@ function personCard(person, lang, btn) {
   return { caption: clip(lines.join('\n'), 1000), poster: Tmdb.poster(person.profile_path), buttons: rows };
 }
 
-/** Plateformes de streaming pour un pays (données JustWatch via TMDB). */
-function providersText(movie, country, lang) {
+const JOUR_MS = 24 * 60 * 60 * 1000;
+
+// Pays sans calendrier de sorties dans TMDB : on s'appuie sur un pays de référence, annoncé comme tel.
+// Afrique francophone (et Maghreb) → France ; ailleurs → États-Unis.
+const FRANCOPHONES = new Set(['CM', 'CI', 'SN', 'BJ', 'TG', 'ML', 'BF', 'NE', 'GA', 'CG', 'CD', 'TD', 'CF', 'GN', 'MG', 'DJ', 'KM', 'MA', 'DZ', 'TN', 'MU', 'RW', 'BI', 'HT', 'RE', 'GP', 'MQ', 'GF', 'NC', 'PF']);
+const referenceCountry = (cc) => (cc === 'FR' || FRANCOPHONES.has(cc) ? 'FR' : 'US');
+const NOMS_PAYS = { fr: { FR: 'France', US: 'États-Unis' }, en: { FR: 'France', US: 'the United States' } };
+const countryName = (cc, lang) => (NOMS_PAYS[lang] || NOMS_PAYS.fr)[cc] || cc;
+
+const joursEntre = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / JOUR_MS);
+// Un film sorti au cinéma il y a moins de 90 jours y est probablement encore (fenêtre courante avant le streaming).
+const FENETRE_SALLE_JOURS = 90;
+
+/**
+ * Sortie au cinéma vue depuis un pays : dates « salle » du pays (types 2 et 3 de TMDB) si elles existent,
+ * sinon date principale (mondiale) — beaucoup de pays (Cameroun, Sénégal…) n'ont pas de calendrier propre.
+ * → { date, mondiale, etat: 'bientot' | 'en_salle' | 'ancien' } ou null.
+ */
+function cinemaRelease(movie, country, today) {
+  const all = (movie.release_dates && movie.release_dates.results) || [];
+  const salle = (cc) => ((all.find((r) => r.iso_3166_1 === cc) || {}).release_dates || [])
+    .filter((d) => d.type === 2 || d.type === 3).map((d) => String(d.release_date).slice(0, 10)).sort();
+  let source = country;
+  let dates = salle(country);
+  if (!dates.length) { source = referenceCountry(country); dates = source === country ? [] : salle(source); }
+  const mondiale = !dates.length;
+  if (mondiale) source = null;
+  const date = mondiale ? (movie.release_date || null) : (dates.find((d) => d >= today) || dates.at(-1));
+  if (!date) return null;
+  const ecart = joursEntre(date, today); // > 0 : déjà sorti
+  const etat = ecart <= 0 ? 'bientot' : ecart <= FENETRE_SALLE_JOURS ? 'en_salle' : 'ancien';
+  return { date, mondiale, source, local: source === country, etat, dans: -ecart };
+}
+
+/** Ligne « 🎬 Au cinéma » de « Où voir », ou null si le film n'est plus en salle. */
+function cinemaLine(rel, lang, country) {
+  if (!rel || rel.etat === 'ancien') return null;
+  const quand = rel.etat === 'bientot' && rel.dans <= 1 ? t(lang, rel.dans === 0 ? 'today' : 'tomorrow') : shortDate(rel.date, lang);
+  const portee = rel.local ? '' : ` ${rel.mondiale ? t(lang, 'worldDate') : t(lang, 'refDate', { country: `${flag(rel.source)} ${countryName(rel.source, lang)}` })}`;
+  return rel.etat === 'bientot'
+    ? t(lang, 'cinemaSoon', { date: quand, scope: portee, days: rel.dans > 1 ? t(lang, 'inDays', { n: rel.dans }) : '' })
+    : t(lang, 'cinemaNow', { date: quand, scope: portee });
+}
+
+/** « Où voir » : au cinéma (sortie à venir ou récente) puis plateformes de streaming du pays (JustWatch via TMDB). */
+function providersText(movie, country, lang, today = new Date().toISOString().slice(0, 10), followed = []) {
   const p = movie['watch/providers'] && movie['watch/providers'].results && movie['watch/providers'].results[country];
-  const head = t(lang, 'whereTitle', { title: movie.title, country: `${flag(country)} ${country}` });
-  if (!p) return `${head}\n\n${t(lang, 'whereNone', { country })}`;
-  const part = (label, arr) => (arr && arr.length ? `**${label}** : ${arr.map((x) => x.provider_name).join(', ')}` : null);
-  const body = [part(t(lang, 'stream'), p.flatrate), part(t(lang, 'free'), p.free || p.ads), part(t(lang, 'rent'), p.rent), part(t(lang, 'buy'), p.buy)].filter(Boolean);
-  if (!body.length) return `${head}\n\n${t(lang, 'whereNone', { country })}`;
-  return `${head}\n\n${body.join('\n')}${p.link ? `\n\n${p.link}` : ''}`;
+  const label = `${flag(country)} ${country}`;
+  const head = t(lang, 'whereTitle', { title: movie.title, country: label });
+  const rel = cinemaRelease(movie, country, today);
+  const cinema = cinemaLine(rel, lang, label);
+  const part = (name, arr) => (arr && arr.length ? `**${name}** : ${arr.map((x) => x.provider_name).join(', ')}` : null);
+  const body = p ? [part(t(lang, 'stream'), p.flatrate), part(t(lang, 'free'), p.free || p.ads), part(t(lang, 'rent'), p.rent), part(t(lang, 'buy'), p.buy)].filter(Boolean) : [];
+  const blocks = [head];
+  if (cinema) blocks.push(cinema);
+  // Le lien des offres (long) est proposé en bouton par le gestionnaire, pas dans le texte.
+  if (body.length) blocks.push(`📺 ${t(lang, 'streamingIn', { country: label })}\n${body.join('\n')}`);
+  else if (rel && rel.etat !== 'ancien') blocks.push(t(lang, 'notYetStreaming'));
+  else blocks.push(t(lang, 'whereNone', { country: label }) + (followed.length ? `\n_${t(lang, 'followedIn', { list: followed.slice(0, 5).join(', ') })}_` : ''));
+  return blocks.join('\n\n');
 }
 
 function compareText(a, b, oa, ob, lang) {
@@ -141,4 +192,4 @@ function maskTitle(overview, title) {
   return clip(out, 380);
 }
 
-module.exports = { genreName, GENRES, genreId, genreList, listLine, upcomingLine, shortDate, numberButtons, flag, note, noteFiable, pickButtons, movieCard, personCard, providersText, compareText, maskTitle, clip, norm, year };
+module.exports = { referenceCountry, countryName, cinemaRelease, cinemaLine, genreName, GENRES, genreId, genreList, listLine, upcomingLine, shortDate, numberButtons, flag, note, noteFiable, pickButtons, movieCard, personCard, providersText, compareText, maskTitle, clip, norm, year };

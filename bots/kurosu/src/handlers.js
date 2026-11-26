@@ -177,7 +177,13 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     const lang = L(userId);
     const country = prefsOf(userId).country;
     const movie = await tmdb.movie(id, loc(lang));
-    return say(c, F.providersText(movie, country, lang), { buttons: [[countryButton(lang, country, `w${id}`)]] });
+    const p = movie['watch/providers'] && movie['watch/providers'].results && movie['watch/providers'].results[country];
+    // Aucune offre : rappeler les plateformes suivies dans le pays aide à comprendre (ex. Disney+ absent au Cameroun).
+    const followed = p || !tmdb.regionProviders ? [] : await tmdb.regionProviders(country)
+      .then((l) => l.map((x) => x.provider_name).filter((n) => !/justwatch/i.test(n))).catch(() => []);
+    const rows = [[countryButton(lang, country, `w${id}`)]];
+    if (p && p.link && /^https:\/\//.test(p.link)) rows.unshift([button.link(t(lang, 'btnOffers'), p.link)]);
+    return say(c, F.providersText(movie, country, lang, isoDay(now()), followed), { buttons: rows });
   }
   async function sendSimilar(c, userId, id, title) {
     const lang = L(userId);
@@ -211,23 +217,40 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     return movie.release_date && movie.release_date >= today ? movie.release_date : null;
   }
 
-  /** Prochaines sorties au cinéma dans le pays de l'utilisateur, triées par date (45 jours), sans les ressorties. */
+  /** Sorties au cinéma d'un pays sur 45 jours (populaires d'abord), datées dans ce pays, sans les ressorties. */
+  async function cinemaCalendar(lang, country, today) {
+    const pool = await tmdb.discover({
+      language: loc(lang), region: country, with_release_type: '2|3',
+      'release_date.gte': today, 'release_date.lte': isoDay(now() + 45 * JOUR), sort_by: 'popularity.desc',
+    });
+    // Une ressortie (film sorti il y a plus d'un an) n'est pas une « prochaine sortie ».
+    const recent = pool.filter((m) => !m.release_date || m.release_date >= isoDay(now() - 365 * JOUR)).slice(0, 12);
+    const dated = await Promise.all(recent.map(async (m) => ({ ...m, sortie: await regionalDate(m, country, today) })));
+    return dated.filter((m) => m.sortie);
+  }
+
+  /**
+   * Prochaines sorties au cinéma dans le pays de l'utilisateur, triées par date.
+   * Pays sans calendrier dans TMDB (Cameroun, Sénégal…) : calendrier d'un pays de référence (France pour
+   * l'Afrique francophone, sinon États-Unis), annoncé clairement.
+   */
   async function sendUpcoming(c, userId) {
     const u = prefsOf(userId);
     const lang = u.lang;
     if (!u.countryChosen) return askCountry(c, lang, 'b');
     const today = isoDay(now());
-    const pool = await tmdb.discover({
-      language: loc(lang), region: u.country, with_release_type: '2|3',
-      'release_date.gte': today, 'release_date.lte': isoDay(now() + 45 * JOUR), sort_by: 'popularity.desc',
-    });
-    // Une ressortie (film sorti il y a plus d'un an) n'est pas une « prochaine sortie ».
-    const recent = pool.filter((m) => !m.release_date || m.release_date >= isoDay(now() - 365 * JOUR)).slice(0, 12);
-    const dated = await Promise.all(recent.map(async (m) => ({ ...m, sortie: await regionalDate(m, u.country, today) })));
+    let list = await cinemaCalendar(lang, u.country, today);
+    const ref = F.referenceCountry(u.country);
+    const useRef = !list.length && ref !== u.country;
+    if (useRef) list = await cinemaCalendar(lang, ref, today);
     const tomorrow = isoDay(now() + JOUR);
-    const list = dated.filter((m) => m.sortie).sort((a, b) => a.sortie.localeCompare(b.sortie)).slice(0, 10)
+    list = list.sort((a, b) => a.sortie.localeCompare(b.sortie)).slice(0, 10)
       .map((m) => ({ ...m, sortieLabel: m.sortie === today ? t(lang, 'today') : m.sortie === tomorrow ? t(lang, 'tomorrow') : null }));
-    const head = t(lang, 'upcoming', { country: `${F.flag(u.country)} ${u.country}` });
+    const label = `${F.flag(u.country)} ${u.country}`;
+    const refLabel = `${F.flag(ref)} ${F.countryName(ref, lang)}`;
+    const head = useRef
+      ? `${t(lang, 'upcomingRef', { country: refLabel })}\n_${t(lang, 'refNote', { country: label, ref: refLabel })}_`
+      : t(lang, 'upcoming', { country: label });
     const change = [countryButton(lang, u.country, 'b')];
     if (!list.length) return say(c, `${head}\n\n${t(lang, 'upcomingNone')}`, { buttons: [change] });
     return say(c, listMessage(lang, head, list, F.upcomingLine), { buttons: [...F.numberButtons(list, button), change] });

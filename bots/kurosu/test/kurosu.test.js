@@ -134,7 +134,9 @@ test('boutons : où voir (pays) et ajout depuis la fiche', async () => {
   assert.ok(sent.at(-1).o.buttons.flat().some((b) => b.callbackData === 'c:FR:w1'));
   await cb('c:FR:w1');
   assert.match(sent.at(-1).text, /Netflix/);
-  assert.equal(sent.at(-1).o.buttons[0][0].callbackData, 'c:_:w1'); // « changer de pays »
+  assert.equal(sent.at(-1).o.buttons[0][0].url, 'https://justwatch.test'); // lien des offres en bouton
+  assert.doesNotMatch(sent.at(-1).text, /justwatch\.test/);
+  assert.equal(sent.at(-1).o.buttons[1][0].callbackData, 'c:_:w1'); // « changer de pays »
   assert.match(sent.at(-1).text, /Orange VOD/);
   await cb('a:1');
   assert.match(sent.at(-1).text, /ajouté/);
@@ -488,4 +490,69 @@ test('recherche ambiguë : liste numérotée et boutons numéros', async () => {
   await dm('/film Dun');
   assert.match(sent.at(-1).text, /1\. Dune 1 \(1981\)/);
   assert.deepEqual(sent.at(-1).o.buttons[0].map((b) => b.text), ['1️⃣', '2️⃣', '3️⃣']);
+});
+
+// ——— Où voir : cinéma + streaming ———
+const rdm = (country, ...list) => ({ results: rd(country, ...list) });
+
+test('où voir : film à venir sans date locale → date mondiale, « pas encore en streaming »', () => {
+  const m = { title: 'Avengers : Doomsday', release_date: '2026-12-16', release_dates: rdm('FR', [3, '2026-12-16']), 'watch/providers': { results: {} } };
+  const txt = F.providersText(m, 'CM', 'fr', '2026-11-26');
+  assert.match(txt, /🎬 \*\*Sortie au cinéma : mer\. 16 déc\.\*\* \(date en 🇫🇷 France\) · dans 20 j/); // Cameroun → calendrier français
+  assert.match(txt, /Pas encore disponible en streaming/);
+  assert.doesNotMatch(txt, /pays FR/); // plus de conseil trompeur de changer de pays
+});
+
+test('où voir : date locale prioritaire, sortie demain', () => {
+  const m = { title: 'X', release_date: '2026-11-20', release_dates: rdm('CM', [3, '2026-11-27']), 'watch/providers': { results: {} } };
+  assert.match(F.providersText(m, 'CM', 'fr', '2026-11-26'), /Sortie au cinéma : demain\*\*$/m);
+});
+
+test('où voir : sorti récemment → encore en salle, et streaming s\'il existe', () => {
+  const m = { title: 'Y', release_date: '2026-10-01', 'watch/providers': { results: { CM: { rent: [{ provider_name: 'Canal+' }] } } } };
+  const txt = F.providersText(m, 'CM', 'fr', '2026-11-26');
+  assert.match(txt, /Au cinéma depuis le jeu\. 1 oct\.\*\* \(date mondiale\) : probablement encore en salle/);
+  assert.match(txt, /En streaming · 🇨🇲 CM\n\*\*Location\*\* : Canal\+/);
+});
+
+test('où voir : vieux film sans offre → aucune ligne cinéma', () => {
+  const m = { title: 'Z', release_date: '2016-12-01', 'watch/providers': { results: {} } };
+  const txt = F.providersText(m, 'CM', 'fr', '2026-11-26');
+  assert.doesNotMatch(txt, /cinéma/);
+  assert.match(txt, /Aucune offre de streaming référencée pour 🇨🇲 CM/);
+});
+
+test('/bientot : pays sans calendrier → calendrier du pays de référence, annoncé', async () => {
+  const calls = [];
+  const s = setup({
+    now: () => NOW,
+    tmdb: {
+      discover: async (p) => { calls.push(p); return p.region === 'FR' ? [{ id: 7, title: 'Dune 3', release_date: '2026-12-15' }, { id: 8, title: 'Avengers', release_date: '2026-12-16' }] : []; },
+      releaseDates: async (id) => rd('FR', [3, id === 7 ? '2026-12-16' : '2026-12-16']),
+    },
+  });
+  s.store.user('u1').countryChosen = true;
+  s.store.user('u1').country = 'CM';
+  await s.dm('/bientot');
+  assert.deepEqual(calls.map((c) => c.region), ['CM', 'FR']);
+  const txt = s.sent.at(-1).text;
+  assert.match(txt, /dates en 🇫🇷 France/);
+  assert.match(txt, /Pas de calendrier de sorties pour 🇨🇲 CM dans nos données/);
+  assert.match(txt, /1\. \*\*mer\. 16 déc\.\*\* · Dune 3/);
+});
+
+test('pays de référence', () => {
+  assert.equal(F.referenceCountry('CM'), 'FR');
+  assert.equal(F.referenceCountry('SN'), 'FR');
+  assert.equal(F.referenceCountry('NG'), 'US');
+  assert.equal(F.referenceCountry('FR'), 'FR');
+});
+
+test('où voir : aucune offre → plateformes suivies dans le pays', async () => {
+  const s = setup({ tmdb: { regionProviders: async () => [{ provider_name: 'Netflix' }, { provider_name: 'JustWatch TV Beta' }, { provider_name: 'Amazon Prime Video' }] } });
+  s.store.user('u1').countryChosen = true;
+  s.store.user('u1').country = 'CM';
+  await s.h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'M', data: 'w:1' } });
+  assert.match(s.sent.at(-1).text, /Aucune offre de streaming référencée pour 🇨🇲 CM/);
+  assert.match(s.sent.at(-1).text, /Plateformes suivies dans ce pays : Netflix, Amazon Prime Video/);
 });
