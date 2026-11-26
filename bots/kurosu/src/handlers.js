@@ -3,6 +3,7 @@ const { t } = require('./i18n');
 const F = require('./format');
 const { Tmdb } = require('./tmdb');
 const E = require('./envies');
+const Q = require('./quiz');
 
 const JOUR = 24 * 60 * 60 * 1000;
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -155,7 +156,12 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
         if (!e) return say(c, t(lang, 'moodUnknown', { q: cmd.arg }), { buttons: E.boutonsEnvies(lang, button) });
         return showMood(c, userId, e, 1, E.triParDefaut(e));
       }
-      case 'quiz': return startQuiz(c, userId);
+      case 'quiz': {
+        if (cmd.arg && cmd.arg.trim().toLowerCase() === 'score') return say(c, quizScoreText(lang, quizStats(u)), { buttons: [[button.callback(t(lang, 'quizNext'), 'qn:0')]] });
+        const theme = quizTheme(cmd.arg);
+        if (cmd.arg && !theme) return say(c, t(lang, 'quizBadTheme', { list: F.genreList().slice(0, 8).join(', ') }));
+        return startQuiz(c, userId, theme);
+      }
       case 'lang': {
         const v = cmd.arg.toLowerCase();
         if (v !== 'fr' && v !== 'en') return say(c, t(lang, 'langBad'));
@@ -290,20 +296,113 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     return say(c, t(u.lang, 'added', { title: movie.title }));
   }
 
-  async function startQuiz(c, userId) {
-    const lang = L(userId);
-    const page = 1 + Math.floor(random() * 10);
-    const pool = (await tmdb.discover({ language: loc(lang), 'vote_count.gte': 2000, page })).filter((m) => m.overview && m.overview.length > 60);
-    if (pool.length < 4) return say(c, t(lang, 'error'));
-    const shuffled = [...pool].sort(() => random() - 0.5).slice(0, 4);
-    const correct = Math.floor(random() * 4);
-    const answer = shuffled[correct];
+  // ——— Quiz ———
+  const QUIZ_TTL = 15 * 60 * 1000;
+  const RECENTS_MAX = 40; // films déjà posés à ne pas reposer tout de suite
+  const quizStats = (u) => {
+    u.quizWins = u.quizWins || 0; u.quizPlayed = u.quizPlayed || 0; u.quizStreak = u.quizStreak || 0; u.quizBest = u.quizBest || 0;
+    u.quizRecent = u.quizRecent || [];
+    return u;
+  };
+  const niveauLabel = (lang, n) => `${Q.NIVEAUX[n].emoji} ${t(lang, `quizLevel_${n}`)}`;
+
+  const quizScoreText = (lang, u) => `📊 ${t(lang, 'quizScore', { wins: u.quizWins, played: u.quizPlayed, streak: u.quizStreak, best: u.quizBest })}`;
+
+  /** Thème facultatif : une envie (« frissons ») ou un genre (« comédie ») → identifiant de genre TMDB. */
+  function quizTheme(arg) {
+    if (!arg) return null;
+    const e = E.trouverEnvie(arg);
+    if (e && e.genre) return e.genre;
+    return F.genreId(arg);
+  }
+
+  /** Choix du niveau (demandé au premier quiz, modifiable) ; `theme` = genre à garder pour la suite. */
+  function askQuizLevel(c, lang, theme) {
+    const rows = Object.keys(Q.NIVEAUX).map((n) => [button.callback(niveauLabel(lang, n), `ql:${n}:${theme || 0}`)]);
+    return say(c, t(lang, 'quizAskLevel'), { buttons: rows });
+  }
+
+  /** Texte de la question (Markdown pour un message texte, brut pour une légende d'image). */
+  function quizText(lang, q, u, md) {
+    const b = (x) => (md ? `**${x}**` : x);
+    const head = [`🎯 ${b(t(lang, 'quizTitle'))} · ${niveauLabel(lang, q.niveau)}`];
+    if (u.quizStreak >= 2) head.push(`🔥 ${u.quizStreak}`);
+    const lines = [head.join(' · '), ''];
+    const r = q.reponse;
+    if (q.type === 'synopsis') {
+      lines.push(b(t(lang, 'quizAskSynopsis')), `« ${F.clip(Q.masquer(r.overview, r.title, r.original_title), 360)} »`);
+      lines.push(`📅 ${F.year(r.release_date)}`); // le genre désignait trop souvent la réponse parmi les choix
+    } else if (q.type === 'image') {
+      lines.push(b(t(lang, 'quizAskImage'))); // l'image suffit comme indice
+    } else {
+      lines.push(b(t(lang, 'quizAskYear', { title: r.title })));
+    }
+    lines.push('', ...q.options.map((o, i) => `${Q.LETTRES[i]}. ${o.label}`));
+    return lines.join('\n');
+  }
+
+  async function startQuiz(c, userId, theme) {
+    const u = quizStats(prefsOf(userId));
+    const lang = u.lang;
+    if (!u.quizLevel) return askQuizLevel(c, lang, theme);
+    const genre = Number(theme) || null;
+    let q = null;
+    for (let essai = 0; essai < 3 && !q; essai += 1) {
+      const pool = await tmdb.discover(Q.parametresPool(u.quizLevel, { language: loc(lang), rng: random, genre }));
+      q = Q.construireQuestion(pool, { rng: random, exclure: u.quizRecent, anneeMax: new Date(now()).getUTCFullYear() });
+    }
+    if (!q) return say(c, t(lang, 'error'));
+    q.niveau = u.quizLevel;
     const qid = Math.floor(random() * 1e8).toString(36);
-    quizzes.set(qid, { correct, title: answer.title, expires: now() + 10 * 60 * 1000 });
     for (const [k, v] of quizzes) if (v.expires < now()) quizzes.delete(k);
-    const genres = F.genreName(answer.genre_ids && answer.genre_ids[0], lang);
-    const text = t(lang, 'quizIntro', { hint: F.maskTitle(answer.overview, answer.title), genre: genres, year: F.year(answer.release_date) });
-    return say(c, text, { buttons: shuffled.map((m, i) => [button.callback(F.clip(m.title, 32), `q:${qid}:${i}`)]) });
+    const rows = [
+      Q.LETTRES.map((l, i) => button.callback(l, `q:${qid}:${i}`)),
+      [button.callback(t(lang, 'quizSkip'), `q:${qid}:s`), button.callback(t(lang, 'quizLevelBtn'), `ql:_:${genre || 0}`)],
+    ];
+    if (q.type === 'image') {
+      try {
+        await bot.send({ ...target(c), type: 'image', fileUrl: Tmdb.poster(q.reponse.backdrop_path, 'w780'), caption: quizText(lang, q, u, false), buttons: rows });
+        quizzes.set(qid, { ...q, genre, image: true, expires: now() + QUIZ_TTL });
+        return undefined;
+      } catch { q.type = 'synopsis'; if (!(q.reponse.overview && q.reponse.overview.length > 60)) return say(c, t(lang, 'error')); }
+    }
+    quizzes.set(qid, { ...q, genre, image: false, expires: now() + QUIZ_TTL });
+    return say(c, quizText(lang, q, u, true), { buttons: rows });
+  }
+
+  async function answerQuiz(c, userId, qid, choice, msgId) {
+    const lang = L(userId);
+    const q = quizzes.get(qid);
+    if (!q || q.expires < now()) return say(c, t(lang, 'quizExpired'), { buttons: [[button.callback(t(lang, 'quizNext'), 'qn:0')]] });
+    quizzes.delete(qid); // une seule réponse par question (en groupe : la première)
+    const u = quizStats(prefsOf(userId));
+    const skipped = choice === 's';
+    const ok = !skipped && Number(choice) === q.correct;
+    u.quizPlayed += 1;
+    if (ok) { u.quizWins += 1; u.quizStreak += 1; u.quizBest = Math.max(u.quizBest, u.quizStreak); } else u.quizStreak = 0;
+    u.quizRecent = [...u.quizRecent, q.reponse.id].slice(-RECENTS_MAX);
+    store.save();
+    const r = q.reponse;
+    const md = !q.image;
+    const b = (x) => (md ? `**${x}**` : x);
+    const good = `${Q.LETTRES[q.correct]}. ${q.options[q.correct].label}`;
+    const detail = [`${r.title} (${F.year(r.release_date)})`, F.noteFiable(r) ? `⭐ ${F.note(r.vote_average, lang)}` : null].filter(Boolean).join(' · ');
+    let verdict;
+    if (ok) verdict = `✅ ${b(t(lang, 'quizRight'))} ${t(lang, 'quizItWas')} ${b(detail)}`;
+    else if (skipped) verdict = `⏭️ ${t(lang, 'quizSkipped', { answer: b(good) })}`;
+    else verdict = `❌ ${t(lang, 'quizWrong', { mine: Q.LETTRES[Number(choice)] || '?', answer: b(good) })}`;
+    if (!ok && q.type === 'annee') verdict += ` · ${detail}`; // l'année seule ne dit pas tout : rappeler le film
+    const score = t(lang, 'quizScore', { wins: u.quizWins, played: u.quizPlayed, streak: u.quizStreak, best: u.quizBest });
+    const text = `${quizText(lang, q, { quizStreak: 0 }, md)}\n\n${verdict}\n📊 ${score}`;
+    const buttons = [[button.callback(t(lang, 'quizNext'), `qn:${q.genre || 0}`), button.callback(t(lang, 'quizCard'), `m:${r.id}`)]];
+    const patch = q.image ? { caption: F.clip(text, 1024), buttons } : { content: text, parseMode: 'markdown', buttons };
+    try {
+      await bot.editMessage(target(c), msgId, patch);
+    } catch {
+      // parseMode refusé à l'édition, ou message trop ancien : on retente sans, puis on envoie un nouveau message
+      try { await bot.editMessage(target(c), msgId, q.image ? patch : { content: text, buttons }); } catch { await say(c, `${verdict}\n📊 ${score}`, { buttons }); }
+    }
+    return undefined;
   }
 
   async function callback(c, userId, data, msgId) {
@@ -328,18 +427,15 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
       const movie = await tmdb.movie(a, loc(lang));
       return addToList(c, userId, movie);
     }
-    if (kind === 'q') {
-      const q = quizzes.get(a);
-      if (!q || q.expires < now()) return say(c, t(lang, 'quizExpired'));
-      quizzes.delete(a);
-      const ok = Number(b) === q.correct;
+    if (kind === 'q') return answerQuiz(c, userId, a, b, msgId);
+    if (kind === 'qn') return startQuiz(c, userId, Number(a) || null);
+    if (kind === 'ql') {
+      if (a === '_') return askQuizLevel(c, lang, Number(b) || null);
+      if (!Q.NIVEAUX[a]) return undefined;
       const u = prefsOf(userId);
-      if (ok) { u.quizWins += 1; store.save(); }
-      const text = `${t(lang, ok ? 'quizRight' : 'quizWrong', { title: q.title })}\n${t(lang, 'quizScore', { n: u.quizWins })}`;
-      try { await bot.editMessage(target(c), msgId, { content: text, buttons: [[button.callback(t(lang, 'quizAgain'), 'qn:0')]] }); } catch { await say(c, text); }
-      return undefined;
+      u.quizLevel = a; store.save();
+      return startQuiz(c, userId, Number(b) || null);
     }
-    if (kind === 'qn') return startQuiz(c, userId);
     if (kind === 'e') {
       if (a === 'menu') return say(c, t(lang, 'moodsMenu'), { buttons: E.boutonsEnvies(lang, button) });
       const e = E.envie(a);

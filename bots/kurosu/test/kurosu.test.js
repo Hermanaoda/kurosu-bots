@@ -170,21 +170,6 @@ test('/hasard : genre connu, inconnu, et /comparer', async () => {
   assert.match(sent.at(-1).text, /Format/);
 });
 
-test('quiz : bonne réponse comptée, question expirée', async () => {
-  const { sent, dm, h, store } = setup();
-  await dm('/quiz');
-  const q = sent.at(-1);
-  assert.match(q.text, /Devine le film/);
-  assert.equal(q.o.buttons.length, 4);
-  const qid = q.o.buttons[0][0].callbackData.split(':')[1];
-  // random() = 0.1 → la bonne réponse est à l'index 0
-  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'Q1', data: `q:${qid}:0` } });
-  assert.match(sent.at(-1).patch.content, /Bravo/);
-  assert.equal(store.user('u1').quizWins, 1);
-  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'Q1', data: `q:${qid}:0` } });
-  assert.match(sent.at(-1).text, /expiré/);
-});
-
 test('erreur du service de données : message poli, pas de plantage', async () => {
   const { sent, dm } = setup({ tmdb: { searchMovie: async () => { throw new Error('TMDB 500'); } } });
   await dm('/film dune');
@@ -555,4 +540,219 @@ test('où voir : aucune offre → plateformes suivies dans le pays', async () =>
   await s.h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'M', data: 'w:1' } });
   assert.match(s.sent.at(-1).text, /Aucune offre de streaming référencée pour 🇨🇲 CM/);
   assert.match(s.sent.at(-1).text, /Plateformes suivies dans ce pays : Netflix, Amazon Prime Video/);
+});
+
+// ——— Quiz ———
+const Q = require('../src/quiz');
+const seq = (...v) => { let i = 0; return () => v[i++ % v.length]; };
+const POOL = [
+  { id: 1, title: 'Inception', original_title: 'Inception', release_date: '2010-07-15', genre_ids: [878, 28], overview: 'Dom Cobb vole des secrets dans les rêves. Pour Inception, il doit implanter une idée.', backdrop_path: '/b1.jpg', vote_average: 8.4, vote_count: 30000 },
+  { id: 2, title: 'Interstellar', release_date: '2014-11-05', genre_ids: [878], overview: 'x'.repeat(80), backdrop_path: '/b2.jpg' },
+  { id: 3, title: 'Titanic', release_date: '1997-11-18', genre_ids: [18, 10749], overview: 'y'.repeat(80), backdrop_path: '/b3.jpg' },
+  { id: 4, title: 'Matrix', release_date: '1999-03-30', genre_ids: [878, 28], overview: 'z'.repeat(80), backdrop_path: '/b4.jpg' },
+  { id: 5, title: 'Tenet', release_date: '2020-08-22', genre_ids: [878, 28], overview: 'w'.repeat(80), backdrop_path: '/b5.jpg' },
+  { id: 6, title: 'Coco', release_date: '2017-10-27', genre_ids: [16, 10751], overview: 'v'.repeat(80), backdrop_path: '/b6.jpg' },
+];
+
+test('quiz : masquage du titre, accents compris', () => {
+  assert.equal(Q.masquer('Le Château ambulant vole', 'Le château ambulant'), 'Le █████ █████ vole');
+  assert.doesNotMatch(Q.masquer(POOL[0].overview, 'Inception'), /Inception/);
+});
+
+test('quiz : question « synopsis », leurres du même genre, bonne réponse repérée', () => {
+  const q = Q.construireQuestion(POOL, { rng: seq(0), type: 'synopsis', exclure: [2, 3, 4, 5, 6] });
+  assert.equal(q.reponse.id, 1);
+  assert.equal(q.options.length, 4);
+  assert.equal(q.options[q.correct].label, 'Inception');
+  // Les 3 leurres sont les films de science-fiction (Interstellar, Matrix, Tenet), pas Titanic ni Coco
+  assert.deepEqual(q.options.filter((x) => x.id !== 1).map((x) => x.id).sort(), [2, 4, 5]);
+  assert.equal(new Set(q.options.map((o) => o.label)).size, 4);
+});
+
+test('quiz : question « année », années distinctes, triées, jamais dans le futur', () => {
+  for (let k = 0; k < 20; k += 1) {
+    const q = Q.construireQuestion([{ ...POOL[4], release_date: '2025-05-01' }], { rng: Math.random, type: 'annee', anneeMax: 2026 });
+    const ys = q.options.map((o) => Number(o.label));
+    assert.equal(new Set(ys).size, 4);
+    assert.deepEqual(ys, [...ys].sort((x, y) => x - y));
+    assert.ok(ys.every((y) => y <= 2026));
+    assert.equal(ys[q.correct], 2025);
+  }
+});
+
+test('quiz : lot trop petit ou films déjà posés → null', () => {
+  assert.equal(Q.construireQuestion(POOL.slice(0, 3), { type: 'synopsis' }), null);
+  assert.equal(Q.construireQuestion(POOL, { type: 'synopsis', exclure: POOL.map((m) => m.id) }), null);
+});
+
+test('quiz : paramètres par niveau et par thème', () => {
+  assert.equal(Q.parametresPool('f', { rng: seq(0) })['vote_count.gte'], 8000);
+  const c = Q.parametresPool('c', { rng: seq(0.99), genre: 27 });
+  assert.equal(c.sort_by, 'vote_average.desc');
+  assert.equal(c.with_genres, 27);
+  assert.ok(c.page >= 1 && c.page <= 13);
+});
+
+function setupQuiz(pool = POOL.map(({ backdrop_path, ...m }) => m), over = {}) {
+  const calls = [];
+  const s = setup({ tmdb: { discover: async (p) => { calls.push(p); return pool; } }, ...over });
+  const cbq = (data, from = 'u1') => s.h.handle({ type: 'callback.received', data: { from, chatId: from, msgId: 'Q1', data } });
+  const lastQuestion = () => [...s.sent].reverse().find((m) => (m.o && m.o.buttons && m.o.buttons[0] && /^q:/.test(m.o.buttons[0][0].callbackData)) || (m.kind === 'raw' && m.body.buttons && /^q:/.test(m.body.buttons[0][0].callbackData)));
+  return { ...s, calls, cbq, lastQuestion };
+}
+const qButtons = (m) => (m.kind === 'raw' ? m.body.buttons : m.o.buttons);
+
+test('/quiz : niveau demandé la première fois, puis question A/B/C/D sur une ligne', async () => {
+  const { sent, dm, cbq, calls, store, lastQuestion } = setupQuiz();
+  await dm('/quiz');
+  assert.match(sent.at(-1).text, /quel niveau/);
+  assert.deepEqual(sent.at(-1).o.buttons.map((r) => r[0].callbackData), ['ql:f:0', 'ql:n:0', 'ql:c:0']);
+  assert.equal(calls.length, 0);
+  await cbq('ql:f:0');
+  assert.equal(store.user('u1').quizLevel, 'f');
+  assert.equal(calls[0]['vote_count.gte'], 8000);
+  const q = lastQuestion();
+  const rows = qButtons(q);
+  assert.deepEqual(rows[0].map((b) => b.text), ['A', 'B', 'C', 'D']);
+  assert.match(rows[1][0].callbackData, /^q:\w+:s$/);
+  assert.equal(rows[1][1].callbackData, 'ql:_:0');
+  assert.match(q.text, /🍿 Facile/);
+  assert.match(q.text, /\nA\. .+\nB\. .+\nC\. .+\nD\. .+$/);
+  await dm('/quiz'); // niveau mémorisé : question directe
+  assert.ok(/^q:/.test(qButtons(sent.at(-1))[0][0].callbackData));
+});
+
+/** Lettre de la bonne réponse, retrouvée depuis le texte de la question (synopsis masqué ou titre de la question « année »). */
+function bonneLettre(text, pool = POOL) {
+  const lines = text.split('\n');
+  const opt = (pred) => lines.find((l) => /^[A-D]\. /.test(l) && pred(l.slice(3)))[0];
+  const an = /En quelle année est sorti « (.+) »/.exec(text);
+  if (an) { const m = pool.find((x) => x.title === an[1]); return opt((v) => v === m.release_date.slice(0, 4)); }
+  const m = pool.find((x) => x.overview && text.includes(Q.masquer(x.overview, x.title, x.original_title).slice(0, 40)));
+  return opt((v) => v === m.title);
+}
+const lettreFausse = (bonne) => ['A', 'B', 'C', 'D'].find((l) => l !== bonne);
+const qidOf = (m) => qButtons(m)[0][0].callbackData.split(':')[1];
+const choix = (lettre) => 'ABCD'.indexOf(lettre);
+
+test('quiz : bonne réponse, série et record, correction et boutons ; question expirée', async () => {
+  const { sent, dm, cbq, store } = setupQuiz();
+  const u = store.user('u1');
+  u.quizLevel = 'n';
+  for (let k = 1; k <= 2; k += 1) {
+    await dm('/quiz');
+    const q = sent.at(-1);
+    await cbq(`q:${qidOf(q)}:${choix(bonneLettre(q.text))}`);
+    const edit = sent.at(-1);
+    assert.equal(edit.kind, 'edit');
+    assert.equal(edit.patch.parseMode, 'markdown');
+    assert.match(edit.patch.content, /✅ \*\*Bravo !\*\* C’était \*\*.+ \(\d{4}\)/);
+    assert.match(edit.patch.content, new RegExp(`📊 ${k}/${k} bonnes réponses · 🔥 série ${k} \\(record ${k}\\)`));
+    assert.deepEqual(edit.patch.buttons[0].map((b) => b.callbackData.split(':')[0]), ['qn', 'm']);
+  }
+  assert.equal(u.quizRecent.length, 2);
+  assert.notEqual(u.quizRecent[0], u.quizRecent[1]); // pas deux fois le même film
+  // Série affichée dans l'en-tête à partir de 2
+  await dm('/quiz');
+  const q3 = sent.at(-1);
+  assert.match(q3.text, /🔥 2/);
+  // Mauvaise réponse : série remise à zéro, record gardé, bonne lettre indiquée
+  const bonne = bonneLettre(q3.text);
+  await cbq(`q:${qidOf(q3)}:${choix(lettreFausse(bonne))}`);
+  assert.match(sent.at(-1).patch.content, new RegExp(`❌ Raté \\(tu as répondu ${lettreFausse(bonne)}\\)\\. La réponse : \\*\\*${bonne}\\. `));
+  assert.equal(u.quizStreak, 0);
+  assert.equal(u.quizBest, 2);
+  assert.equal(u.quizPlayed, 3);
+  // Deuxième réponse à la même question : expirée
+  await cbq(`q:${qidOf(q3)}:0`);
+  assert.match(sent.at(-1).text, /expiré/);
+  assert.equal(u.quizPlayed, 3);
+});
+
+test('quiz : « passer » remet la série à zéro', async () => {
+  const { sent, dm, cbq, store } = setupQuiz();
+  const u = store.user('u1');
+  Object.assign(u, { quizLevel: 'n', quizStreak: 3, quizBest: 3 });
+  await dm('/quiz');
+  await cbq(`q:${qidOf(sent.at(-1))}:s`);
+  assert.match(sent.at(-1).patch.content, /⏭️ Passé\. La réponse : \*\*[A-D]\. /);
+  assert.equal(u.quizStreak, 0);
+  assert.equal(u.quizBest, 3);
+});
+
+test('quiz : thème par envie ou genre, thème inconnu, /quiz score', async () => {
+  const { sent, dm, calls, store } = setupQuiz();
+  store.user('u1').quizLevel = 'n';
+  await dm('/quiz frissons');
+  assert.equal(calls.at(-1).with_genres, 27);
+  assert.equal(sent.at(-1).o.buttons[1][1].callbackData, 'ql:_:27');
+  await dm('/quiz comédie');
+  assert.equal(calls.at(-1).with_genres, 35);
+  const n = calls.length;
+  await dm('/quiz zzz');
+  assert.match(sent.at(-1).text, /Thème inconnu/);
+  assert.equal(calls.length, n);
+  await dm('/quiz score');
+  assert.match(sent.at(-1).text, /📊 0\/0 bonnes réponses · 🔥 série 0 \(record 0\)/);
+});
+
+test('quiz : changer de niveau garde le thème', async () => {
+  const { sent, cbq, calls, store } = setupQuiz();
+  store.user('u1').quizLevel = 'n';
+  await cbq('ql:_:27');
+  assert.match(sent.at(-1).text, /quel niveau/);
+  assert.equal(sent.at(-1).o.buttons[2][0].callbackData, 'ql:c:27');
+  await cbq('ql:c:27');
+  assert.equal(store.user('u1').quizLevel, 'c');
+  assert.equal(calls.at(-1).with_genres, 27);
+  assert.equal(calls.at(-1).sort_by, 'vote_average.desc');
+  const n = sent.length;
+  await cbq('ql:z:0'); // niveau inconnu : ignoré
+  assert.equal(sent.length, n);
+});
+
+test('quiz image : image sans affiche, légende sans Markdown, correction dans la légende', async () => {
+  const imgPool = POOL.map(({ overview, release_date, ...m }) => m); // seule la question « image » est possible
+  const { sent, dm, cbq, store } = setupQuiz(imgPool);
+  store.user('u1').quizLevel = 'n';
+  await dm('/quiz');
+  const raw = sent.at(-1);
+  assert.equal(raw.kind, 'raw');
+  assert.equal(raw.body.type, 'image');
+  assert.match(raw.body.fileUrl, /\/w780\/b\d\.jpg$/);
+  assert.doesNotMatch(raw.body.caption, /\*\*/);
+  assert.match(raw.body.caption, /Quel film montre cette image/);
+  await cbq(`q:${qidOf(raw)}:1`);
+  const edit = sent.at(-1);
+  assert.ok(edit.patch.caption);
+  assert.equal(edit.patch.content, undefined);
+  assert.doesNotMatch(edit.patch.caption, /\*\*/);
+});
+
+test('quiz : édition refusée → nouvel essai sans Markdown, puis message à part', async () => {
+  const sent = [];
+  const edits = [];
+  let refuse = 2;
+  const bot = {
+    sendMessage: async (to, text, o) => sent.push({ text, o }),
+    sendChatAction: async () => {},
+    editMessage: async (tg, msgId, patch) => { edits.push(patch); if (refuse-- > 0) throw new Error('400'); },
+  };
+  const store = new Store(null);
+  store.user('u1').quizLevel = 'n';
+  const h = createHandler({ bot, tmdb: { discover: async () => POOL.map(({ backdrop_path, ...m }) => m) }, omdb: null, store, button, random: () => 0.1 });
+  await h.handle({ type: 'message.received', data: { from: 'u1', chatId: 'u1', type: 'text', textMsg: '/quiz' } });
+  const qid = sent.at(-1).o.buttons[0][0].callbackData.split(':')[1];
+  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'Q', data: `q:${qid}:0` } });
+  assert.equal(edits.length, 2);
+  assert.equal(edits[0].parseMode, 'markdown');
+  assert.equal(edits[1].parseMode, undefined);
+  assert.match(sent.at(-1).text, /📊 \d\/1 bonnes réponses/); // repli : nouveau message
+});
+
+test('quiz : aucun lot exploitable → message d\'erreur poli', async () => {
+  const { sent, dm, store } = setupQuiz([]);
+  store.user('u1').quizLevel = 'n';
+  await dm('/quiz');
+  assert.match(sent.at(-1).text, /momentanément indisponible/);
 });

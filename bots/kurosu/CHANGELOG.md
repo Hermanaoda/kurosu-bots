@@ -10,6 +10,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) · versionnage
 - Bouton « 🎭 Une envie ? » dans l'accueil et l'aide.
 - Envies : tri à choisir en un bouton (🔥 Populaires, 🏆 Mieux notés, 🆕 Récents), rappelé dans l'en-tête avec la page.
 - Pays demandé la première fois qu'une réponse en dépend (sorties, streaming), avec 8 pays suggérés en boutons ; bouton « 🌍 Pays : … · changer » ; `/pays` sans code ouvre les suggestions.
+- **Quiz refait** : 3 types de questions qui alternent (synopsis au titre masqué, image du film, année de sortie) ; 3 niveaux (🍿 Facile, 🎬 Normal, 🎓 Cinéphile) demandés au premier quiz et modifiables ; réponses A/B/C/D sur une ligne avec les titres complets dans le texte ; leurres du même genre ; correction dans le message (titre, année, note) ; score détaillé (bonnes réponses, série 🔥, record) ; « ⏭️ Passer » ; films déjà posés évités ; quiz à thème (`/quiz frissons`, `/quiz comédie`) ; `/quiz score`.
 
 ### Modifié
 - Listes pensées pour le téléphone : boutons numérotés 1️⃣…🔟 (4 par ligne) au lieu de titres coupés ; le titre complet reste dans le texte. Recherche ambiguë, tendances, similaires, envies et fiches d'acteur.

@@ -55,7 +55,7 @@
     },
     {
       "command": "quiz",
-      "description": "Devinez le film"
+      "description": "Quiz cinéma (thème facultatif : /quiz frissons)"
     },
     {
       "command": "langue",
