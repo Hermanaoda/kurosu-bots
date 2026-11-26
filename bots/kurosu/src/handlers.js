@@ -24,7 +24,7 @@ function parseCommand(text) {
   return { name: COMMANDS[m[1].toLowerCase()] || 'unknown', arg: m[2].trim() };
 }
 
-function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, now = Date.now, log = { error() {}, warn() {} } }) {
+function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, now = Date.now, log = { error() {}, warn() {}, debug() {} } }) {
   const quizzes = new Map(); // qid -> { correct, title, expires }
 
   const target = (c) => (c.groupId ? { groupId: c.groupId } : { to: c.to });
@@ -257,6 +257,11 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     return undefined;
   }
 
+  // Journal de debug : type et nom de commande seulement (jamais le texte libre ni l'identifiant de l'utilisateur).
+  function trace(kind, cmd, d) {
+    if (log.debug) log.debug(kind, { msgType: d.type, cmd: cmd ? cmd.name : null });
+  }
+
   /** Point d'entrée : une mise à jour GPChat (polling ou webhook). */
   async function handle(update) {
     const d = update.data || {};
@@ -267,17 +272,20 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
       if (update.type === 'message.received') {
         c = { to: d.chatId || d.from };
         const cmd = parseCommand(d.textMsg);
+        trace('message', cmd, d);
         if (!cmd || d.type !== 'text') return;
         bot.sendChatAction(c.to, 'typing', 3).catch(() => {}); // non attendu : l'appel ne rend la main qu'à la fin de l'animation
         await commands(c, userId, cmd);
       } else if (update.type === 'group_message.received') {
         c = { groupId: d.groupId };
         const cmd = parseCommand(d.textMsg);
+        trace('groupe', cmd, d);
         // En groupe, le bot ne répond qu'aux commandes ou quand on le mentionne (jamais à toute conversation).
         if (!cmd || d.type !== 'text' || (cmd.name === 'free' && !d.isMentioned)) return;
         await commands(c, userId, cmd);
       } else if (update.type === 'callback.received') {
         c = d.groupId ? { groupId: d.groupId } : { to: d.chatId || d.from };
+        if (log.debug) log.debug('bouton', { data: String(d.data || '').slice(0, 64) });
         await callback(c, userId, d.data, d.msgId);
       }
     } catch (e) {
