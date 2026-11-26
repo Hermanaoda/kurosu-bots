@@ -20,17 +20,55 @@ const year = (d) => (d ? String(d).slice(0, 4) : '');
 const clip = (s, n) => { const x = String(s || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1).trimEnd()}…` : x; };
 const hm = (min, lang) => (min ? `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')} (${min} ${t(lang, 'minutes')})` : t(lang, 'unknown'));
 
-/** Ligne d'une liste : « 1. Titre (2018) ⭐ 7,3 » */
+/** Note sur 10 au format de la langue (« 7,9 » en français). */
+const note = (v, lang) => (lang === 'en' ? v.toFixed(1) : v.toFixed(1).replace('.', ','));
+// En dessous de ce nombre de votes, la note TMDB n'est pas fiable (films pas encore sortis, confidentiels) : on ne l'affiche pas.
+const VOTES_MIN = 50;
+const noteFiable = (m) => Boolean(m.vote_average) && (m.vote_count == null || m.vote_count >= VOTES_MIN);
+
+/** Ligne d'une liste : « 1. Titre (2018) · ⭐ 7,3 » (note masquée si trop peu de votes). */
 function listLine(m, i, lang) {
-  const r = m.vote_average ? ` ⭐ ${m.vote_average.toFixed(1)}` : '';
+  const r = noteFiable(m) ? ` · ⭐ ${note(m.vote_average, lang)}` : '';
   const y = year(m.release_date);
   return `${i + 1}. ${m.title || m.name}${y ? ` (${y})` : ''}${r}`;
 }
 
-/** Boutons « choisir un film » (un par ligne, 5 lignes max, callback m:<id>). */
+/** Date courte et lisible sur téléphone : « ven. 12 déc. » / « Fri 12 Dec ». */
+function shortDate(iso, lang) {
+  if (!iso) return '';
+  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : 'fr-FR', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d);
+}
+
+/** Ligne des prochaines sorties : « 1. **ven. 12 déc.** · Titre » (la date de sortie dans le pays de l'utilisateur). */
+function upcomingLine(m, i, lang) {
+  return `${i + 1}. **${m.sortieLabel || shortDate(m.sortie, lang)}** · ${m.title || m.name}`;
+}
+
+const KEYCAPS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+
+/**
+ * Boutons numérotés « 1️⃣ 2️⃣ 3️⃣ 4️⃣ » renvoyant aux lignes de la liste (callback m:<id>).
+ * Sur téléphone, un titre long est coupé dans un bouton : le titre complet reste dans le texte,
+ * les boutons ne portent que le numéro. 4 par ligne (limite GPChat), 10 au plus.
+ */
+function numberButtons(results, btn, perRow = 4) {
+  const rows = [];
+  results.slice(0, KEYCAPS.length).forEach((m, i) => {
+    if (i % perRow === 0) rows.push([]);
+    rows.at(-1).push(btn.callback(KEYCAPS[i], `m:${m.id}`));
+  });
+  return rows;
+}
+
+/** Ancienne présentation (un titre par bouton) : gardée pour compatibilité, les listes utilisent numberButtons. */
 function pickButtons(results, btn) {
   return results.slice(0, 5).map((m) => [btn.callback(clip(`${m.title}${m.release_date ? ` (${year(m.release_date)})` : ''}`, 32), `m:${m.id}`)]);
 }
+
+/** Drapeau d'un code pays ISO (« CM » → 🇨🇲). */
+const flag = (cc) => (/^[A-Z]{2}$/.test(cc || '') ? String.fromCodePoint(...[...cc].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)) : '🌍');
 
 /** Fiche film : texte brut (légende d'image, sans Markdown) + affiche + boutons. */
 function movieCard(movie, omdb, lang, btn, country) {
@@ -44,7 +82,7 @@ function movieCard(movie, omdb, lang, btn, country) {
   if (omdb && omdb.imdbRating) ratings.push(`IMDb ${omdb.imdbRating}/10`);
   if (omdb && omdb.rottenTomatoes) ratings.push(`🍅 ${omdb.rottenTomatoes}`);
   if (omdb && omdb.metascore) ratings.push(`Metacritic ${omdb.metascore}`);
-  if (movie.vote_average) ratings.push(`TMDB ${movie.vote_average.toFixed(1)}/10`);
+  if (noteFiable(movie)) ratings.push(`TMDB ${note(movie.vote_average, lang)}/10`);
   if (ratings.length) lines.push(`⭐ ${ratings.join(' · ')}`);
   lines.push(`⏱️ ${hm(movie.runtime, lang)}${genres ? ` · ${genres}` : ''}`);
   if (director) lines.push(`🎥 ${t(lang, 'director')} : ${director}`);
@@ -65,17 +103,17 @@ function personCard(person, lang, btn) {
   const credits = ((person.movie_credits && person.movie_credits.cast) || [])
     .filter((c) => c.title && c.vote_count > 200).sort((a, b) => b.popularity - a.popularity).slice(0, 6);
   const lines = [`🎭 ${person.name}`];
-  if (person.birthday) lines.push(`🎂 ${t(lang, 'born')} : ${person.birthday}${person.place_of_birth ? ` — ${person.place_of_birth}` : ''}`);
-  if (credits.length) lines.push(`🎬 ${t(lang, 'knownFor')} : ${credits.map((c) => c.title).join(', ')}`);
-  if (person.biography) lines.push('', clip(person.biography, 520));
-  const rows = credits.slice(0, 4).map((c) => [btn.callback(clip(c.title, 32), `m:${c.id}`)]);
+  if (person.birthday) lines.push(`🎂 ${t(lang, 'born')} : ${shortDate(person.birthday, lang).replace(/^\S+\s/, '')} ${year(person.birthday)}${person.place_of_birth ? ` — ${person.place_of_birth}` : ''}`);
+  if (credits.length) lines.push('', `🎬 ${t(lang, 'knownFor')} :`, ...credits.map((c, i) => `${i + 1}. ${c.title}${c.release_date ? ` (${year(c.release_date)})` : ''}`));
+  if (person.biography) lines.push('', clip(person.biography, 420));
+  const rows = numberButtons(credits, btn, 3);
   return { caption: clip(lines.join('\n'), 1000), poster: Tmdb.poster(person.profile_path), buttons: rows };
 }
 
 /** Plateformes de streaming pour un pays (données JustWatch via TMDB). */
 function providersText(movie, country, lang) {
   const p = movie['watch/providers'] && movie['watch/providers'].results && movie['watch/providers'].results[country];
-  const head = t(lang, 'whereTitle', { title: movie.title, country });
+  const head = t(lang, 'whereTitle', { title: movie.title, country: `${flag(country)} ${country}` });
   if (!p) return `${head}\n\n${t(lang, 'whereNone', { country })}`;
   const part = (label, arr) => (arr && arr.length ? `**${label}** : ${arr.map((x) => x.provider_name).join(', ')}` : null);
   const body = [part(t(lang, 'stream'), p.flatrate), part(t(lang, 'free'), p.free || p.ads), part(t(lang, 'rent'), p.rent), part(t(lang, 'buy'), p.buy)].filter(Boolean);
@@ -85,7 +123,7 @@ function providersText(movie, country, lang) {
 
 function compareText(a, b, oa, ob, lang) {
   const v = (x) => (x == null || x === '' ? '—' : x);
-  const rate = (m, o) => (o && o.imdbRating ? `${o.imdbRating} (IMDb)` : m.vote_average ? `${m.vote_average.toFixed(1)} (TMDB)` : '—');
+  const rate = (m, o) => (o && o.imdbRating ? `${o.imdbRating} (IMDb)` : noteFiable(m) ? `${note(m.vote_average, lang)} (TMDB)` : '—');
   return [
     t(lang, 'compareTitle', { a: a.title, b: b.title }), '',
     `**${t(lang, 'cmpRating')}** : ${rate(a, oa)}  |  ${rate(b, ob)}`,
@@ -103,4 +141,4 @@ function maskTitle(overview, title) {
   return clip(out, 380);
 }
 
-module.exports = { genreName, GENRES, genreId, genreList, listLine, pickButtons, movieCard, personCard, providersText, compareText, maskTitle, clip, norm, year };
+module.exports = { genreName, GENRES, genreId, genreList, listLine, upcomingLine, shortDate, numberButtons, flag, note, noteFiable, pickButtons, movieCard, personCard, providersText, compareText, maskTitle, clip, norm, year };

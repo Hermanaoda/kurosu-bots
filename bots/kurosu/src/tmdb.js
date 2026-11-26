@@ -47,6 +47,8 @@ class Tmdb {
   trending(language) { return this.get('/trending/movie/week', { language }).then((r) => r.results || []); }
   upcoming(language, region) { return this.get('/movie/upcoming', { language, region }).then((r) => r.results || []); }
   similar(id, language) { return this.get(`/movie/${id}/similar`, { language }).then((r) => r.results || []); }
+  /** Dates de sortie par pays (types : 1 avant-première, 2 limitée, 3 cinéma, 4 numérique, 5 physique, 6 TV). */
+  releaseDates(id) { return this.get(`/movie/${id}/release_dates`).then((r) => r.results || []); }
   discover(params) { return this.get('/discover/movie', { include_adult: false, sort_by: 'popularity.desc', ...params }).then((r) => r.results || []); }
 
   static poster(path, size = 'w500') { return path ? `${IMG}/${size}${path}` : ''; }

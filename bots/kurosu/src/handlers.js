@@ -4,6 +4,11 @@ const F = require('./format');
 const { Tmdb } = require('./tmdb');
 const E = require('./envies');
 
+const JOUR = 24 * 60 * 60 * 1000;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+// Pays proposés quand le bot a besoin du pays (sorties, streaming) : public francophone d'abord.
+const PAYS_SUGGERES = ['FR', 'CM', 'BE', 'CH', 'CA', 'CI', 'SN', 'US'];
+
 const COMMANDS = {
   start: 'start', aide: 'help', help: 'help',
   film: 'movie', movie: 'movie', acteur: 'person', actrice: 'person', actor: 'person', actress: 'person',
@@ -62,7 +67,8 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     if (!results.length) return say(c, t(lang, 'noResult', { q: query }));
     const exact = results.filter((r) => F.norm(r.title) === F.norm(query));
     if (results.length === 1 || exact.length === 1) return showMovie(c, (exact[0] || results[0]).id, userId);
-    return say(c, t(lang, 'pick', { q: query }), { buttons: F.pickButtons(results, button) });
+    const list = results.slice(0, 8);
+    return say(c, listMessage(lang, t(lang, 'pick', { q: query }), list), { buttons: F.numberButtons(list, button) });
   }
 
   const quickButtons = (lang) => [
@@ -71,7 +77,7 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
     [button.callback(t(lang, 'btnQuiz'), 'x:quiz'), button.callback(t(lang, 'btnMyList'), 'x:list')],
   ];
 
-  const listMessage = (lang, head, movies) => `${head}\n\n${movies.slice(0, 10).map((m, i) => F.listLine(m, i, lang)).join('\n')}`;
+  const listMessage = (lang, head, movies, line = F.listLine) => `${head}\n\n${movies.slice(0, 10).map((m, i) => line(m, i, lang)).join('\n')}`;
 
   async function commands(c, userId, cmd) {
     const u = prefsOf(userId);
@@ -90,13 +96,10 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
         return card(c, F.personCard(person, lang, button));
       }
       case 'trending': {
-        const list = await tmdb.trending(loc(lang));
-        return say(c, listMessage(lang, t(lang, 'trending'), list), { buttons: F.pickButtons(list, button) });
+        const list = (await tmdb.trending(loc(lang))).slice(0, 10);
+        return say(c, listMessage(lang, t(lang, 'trending'), list), { buttons: F.numberButtons(list, button) });
       }
-      case 'upcoming': {
-        const list = await tmdb.upcoming(loc(lang), u.country);
-        return say(c, listMessage(lang, t(lang, 'upcoming'), list), { buttons: F.pickButtons(list, button) });
-      }
+      case 'upcoming': return sendUpcoming(c, userId);
       case 'random': {
         let genre = null;
         if (cmd.arg) {
@@ -113,6 +116,7 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
         if (!cmd.arg) return say(c, t(lang, 'askTitle'));
         const [first] = await findMovie(cmd.arg, lang);
         if (!first) return say(c, t(lang, 'noResult', { q: cmd.arg }));
+        if (!u.countryChosen) return askCountry(c, lang, `w${first.id}`);
         return sendWhere(c, userId, first.id);
       }
       case 'similar': {
@@ -149,7 +153,7 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
         if (!cmd.arg) return say(c, t(lang, 'moodsMenu'), { buttons: E.boutonsEnvies(lang, button) });
         const e = E.trouverEnvie(cmd.arg);
         if (!e) return say(c, t(lang, 'moodUnknown', { q: cmd.arg }), { buttons: E.boutonsEnvies(lang, button) });
-        return showMood(c, userId, e, 1);
+        return showMood(c, userId, e, 1, E.triParDefaut(e));
       }
       case 'quiz': return startQuiz(c, userId);
       case 'lang': {
@@ -159,10 +163,11 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
         return say(c, t(v, 'langSet'));
       }
       case 'country': {
+        if (!cmd.arg) return askCountry(c, lang, '');
         const v = cmd.arg.toUpperCase();
         if (!/^[A-Z]{2}$/.test(v)) return say(c, t(lang, 'countryBad'));
-        u.country = v; store.save();
-        return say(c, t(lang, 'countrySet', { country: v }));
+        u.country = v; u.countryChosen = true; store.save();
+        return say(c, t(lang, 'countrySet', { country: `${F.flag(v)} ${v}` }));
       }
       default: return say(c, t(lang, 'unknownCmd'));
     }
@@ -170,25 +175,79 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
 
   async function sendWhere(c, userId, id) {
     const lang = L(userId);
+    const country = prefsOf(userId).country;
     const movie = await tmdb.movie(id, loc(lang));
-    return say(c, F.providersText(movie, prefsOf(userId).country, lang));
+    return say(c, F.providersText(movie, country, lang), { buttons: [[countryButton(lang, country, `w${id}`)]] });
   }
   async function sendSimilar(c, userId, id, title) {
     const lang = L(userId);
     const list = (await tmdb.similar(id, loc(lang))).slice(0, 8);
     if (!list.length) return say(c, t(lang, 'noResult', { q: title }));
-    return say(c, listMessage(lang, t(lang, 'similarTo', { title }), list), { buttons: F.pickButtons(list, button) });
+    return say(c, listMessage(lang, t(lang, 'similarTo', { title }), list), { buttons: F.numberButtons(list, button) });
   }
-  /** Une envie : 8 films (sans animation japonaise, voir envies.js), 4 boutons de fiche, « Autres idées ». */
-  async function showMood(c, userId, e, page) {
+
+  // ——— Pays : demandé une fois, avec des suggestions, quand une réponse en dépend ———
+  const countryButton = (lang, country, then) => button.callback(t(lang, 'btnCountry', { country: `${F.flag(country)} ${country}` }), `c:_:${then}`);
+
+  /** « Dans quel pays es-tu ? » + 8 pays en boutons (2 par ligne) ; `then` = action à reprendre après le choix. */
+  function askCountry(c, lang, then) {
+    const names = t(lang, 'countryNames');
+    const rows = [];
+    PAYS_SUGGERES.forEach((cc, i) => {
+      if (i % 2 === 0) rows.push([]);
+      rows.at(-1).push(button.callback(`${F.flag(cc)} ${names[cc] || cc}`, `c:${cc}:${then}`));
+    });
+    return say(c, t(lang, 'askCountry'), { buttons: rows });
+  }
+
+  /** Date de sortie au cinéma dans le pays (types 2 et 3 de TMDB), à partir d'aujourd'hui ; repli : date principale. */
+  async function regionalDate(movie, country, today) {
+    try {
+      const all = await tmdb.releaseDates(movie.id);
+      const mine = (all.find((r) => r.iso_3166_1 === country) || {}).release_dates || [];
+      const dates = mine.filter((d) => d.type === 2 || d.type === 3).map((d) => String(d.release_date).slice(0, 10)).filter((d) => d >= today).sort();
+      if (dates.length) return dates[0];
+    } catch { /* dates indisponibles : repli sur la date principale */ }
+    return movie.release_date && movie.release_date >= today ? movie.release_date : null;
+  }
+
+  /** Prochaines sorties au cinéma dans le pays de l'utilisateur, triées par date (45 jours), sans les ressorties. */
+  async function sendUpcoming(c, userId) {
+    const u = prefsOf(userId);
+    const lang = u.lang;
+    if (!u.countryChosen) return askCountry(c, lang, 'b');
+    const today = isoDay(now());
+    const pool = await tmdb.discover({
+      language: loc(lang), region: u.country, with_release_type: '2|3',
+      'release_date.gte': today, 'release_date.lte': isoDay(now() + 45 * JOUR), sort_by: 'popularity.desc',
+    });
+    // Une ressortie (film sorti il y a plus d'un an) n'est pas une « prochaine sortie ».
+    const recent = pool.filter((m) => !m.release_date || m.release_date >= isoDay(now() - 365 * JOUR)).slice(0, 12);
+    const dated = await Promise.all(recent.map(async (m) => ({ ...m, sortie: await regionalDate(m, u.country, today) })));
+    const tomorrow = isoDay(now() + JOUR);
+    const list = dated.filter((m) => m.sortie).sort((a, b) => a.sortie.localeCompare(b.sortie)).slice(0, 10)
+      .map((m) => ({ ...m, sortieLabel: m.sortie === today ? t(lang, 'today') : m.sortie === tomorrow ? t(lang, 'tomorrow') : null }));
+    const head = t(lang, 'upcoming', { country: `${F.flag(u.country)} ${u.country}` });
+    const change = [countryButton(lang, u.country, 'b')];
+    if (!list.length) return say(c, `${head}\n\n${t(lang, 'upcomingNone')}`, { buttons: [change] });
+    return say(c, listMessage(lang, head, list, F.upcomingLine), { buttons: [...F.numberButtons(list, button), change] });
+  }
+  /**
+   * Une envie : 8 films (sans animation japonaise, voir envies.js), numérotés, avec
+   * 1️⃣…8️⃣ pour ouvrir une fiche, deux tris pour affiner (populaires / mieux notés / récents),
+   * « Autres idées » (page suivante) et « Autres envies ».
+   */
+  async function showMood(c, userId, e, page, tri) {
     const lang = L(userId);
-    const list = (await tmdb.discover(E.parametresDiscover(e, { language: loc(lang), page }))).filter((m) => !E.estUnAnime(m)).slice(0, 8);
+    const params = E.parametresDiscover(e, { language: loc(lang), page, tri, aujourdhui: isoDay(now()) });
+    const list = (await tmdb.discover(params)).filter((m) => !E.estUnAnime(m)).slice(0, 8);
     if (!list.length) return say(c, t(lang, 'noResult', { q: E.nom(e, lang) }));
-    const head = `**${E.libelle(e, lang)}**\n_${E.phrase(e, lang)}_`;
+    const head = `**${E.libelle(e, lang)}** · ${t(lang, `tri_${tri}`)}${page > 1 ? ` · ${t(lang, 'page', { n: page })}` : ''}\n_${E.phrase(e, lang)}_`;
     return say(c, listMessage(lang, head, list), {
       buttons: [
-        ...F.pickButtons(list.slice(0, 4), button),
-        [button.callback(t(lang, 'btnMoreIdeas'), `e:${e.cle}:${E.pageSuivante(page)}`), button.callback(t(lang, 'btnOtherMoods'), 'e:menu')],
+        ...F.numberButtons(list, button),
+        E.TRIS.filter((x) => x !== tri).map((x) => button.callback(t(lang, `btnTri_${x}`), `e:${e.cle}:1:${x}`)),
+        [button.callback(t(lang, 'btnMoreIdeas'), `e:${e.cle}:${E.pageSuivante(page)}:${tri}`), button.callback(t(lang, 'btnOtherMoods'), 'e:menu')],
       ],
     });
   }
@@ -226,9 +285,21 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
 
   async function callback(c, userId, data, msgId) {
     const lang = L(userId);
-    const [kind, a, b] = String(data || '').split(':');
+    const [kind, a, b, d] = String(data || '').split(':');
     if (kind === 'm') return showMovie(c, a, userId);
-    if (kind === 'w') return sendWhere(c, userId, a);
+    if (kind === 'w') {
+      if (!prefsOf(userId).countryChosen) return askCountry(c, lang, `w${a}`);
+      return sendWhere(c, userId, a);
+    }
+    if (kind === 'c') {
+      if (a === '_') return askCountry(c, lang, b || '');
+      if (!/^[A-Z]{2}$/.test(a || '')) return undefined;
+      const u = prefsOf(userId);
+      u.country = a; u.countryChosen = true; store.save();
+      if (b === 'b') return sendUpcoming(c, userId);
+      if (/^w\d+$/.test(b || '')) return sendWhere(c, userId, b.slice(1));
+      return say(c, t(lang, 'countrySet', { country: `${F.flag(a)} ${a}` }));
+    }
     if (kind === 's') return sendSimilar(c, userId, a, '');
     if (kind === 'a') {
       const movie = await tmdb.movie(a, loc(lang));
@@ -251,7 +322,7 @@ function createHandler({ bot, tmdb, omdb, store, button, random = Math.random, n
       const e = E.envie(a);
       if (!e) return undefined; // envie retirée depuis l'envoi du message : on ignore
       const page = Number.parseInt(b, 10);
-      return showMood(c, userId, e, Number.isInteger(page) && page >= 1 && page <= E.PAGES_MAX ? page : 1);
+      return showMood(c, userId, e, Number.isInteger(page) && page >= 1 && page <= E.PAGES_MAX ? page : 1, E.triValide(d, e));
     }
     if (kind === 'x' && ['mood', 'trending', 'random', 'quiz', 'list'].includes(a)) return commands(c, userId, { name: a, arg: '' });
     return undefined;

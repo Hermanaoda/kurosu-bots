@@ -72,7 +72,7 @@ test('/film sans OMDb : la fiche reste disponible (note TMDB)', async () => {
   const { sent, dm } = setup({ omdb: null });
   await dm('/film dune');
   const c = sent.find((s) => s.kind === 'raw').body.caption;
-  assert.match(c, /TMDB 7\.8/);
+  assert.match(c, /TMDB 7,8\/10/); // décimale à la française
   assert.doesNotMatch(c, /IMDb/);
 });
 
@@ -130,7 +130,11 @@ test('boutons : où voir (pays) et ajout depuis la fiche', async () => {
   const { sent, h } = setup();
   const cb = (data) => h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'M1', data } });
   await cb('w:1');
+  assert.match(sent.at(-1).text, /Dans quel pays/); // pays jamais choisi : le bot le demande d'abord
+  assert.ok(sent.at(-1).o.buttons.flat().some((b) => b.callbackData === 'c:FR:w1'));
+  await cb('c:FR:w1');
   assert.match(sent.at(-1).text, /Netflix/);
+  assert.equal(sent.at(-1).o.buttons[0][0].callbackData, 'c:_:w1'); // « changer de pays »
   assert.match(sent.at(-1).text, /Orange VOD/);
   await cb('a:1');
   assert.match(sent.at(-1).text, /ajouté/);
@@ -318,19 +322,37 @@ test('/envie inconnue : message et menu', async () => {
   assert.equal(calls.length, 0);
 });
 
-test('/envie rigoler : 8 films, 4 fiches, « Autres idées » vers la page 2', async () => {
+test('/envie rigoler : 8 films numérotés, boutons 1️⃣…8️⃣, tris, « Autres idées »', async () => {
   const { sent, dm, calls } = setupEnvies(FILMS);
   await dm('/envie rigoler');
   assert.equal(calls[0].with_genres, 35);
   assert.equal(calls[0].page, 1);
+  assert.equal(calls[0].sort_by, 'popularity.desc');
   const m = sent.at(-1);
-  assert.match(m.text, /😂 Rigoler/);
+  assert.match(m.text, /😂 Rigoler\*\* · populaires/);
   assert.match(m.text, /8\. Film 7/);
   assert.doesNotMatch(m.text, /9\. Film 8/);
   const rows = m.o.buttons;
-  assert.ok(rows.length <= 5);
-  assert.deepEqual(rows.slice(0, 4).map((r) => r[0].callbackData), ['m:100', 'm:101', 'm:102', 'm:103']);
-  assert.deepEqual(rows.at(-1).map((b) => b.callbackData), ['e:rire:2', 'e:menu']);
+  assert.ok(rows.length <= 5 && rows.every((r) => r.length <= 4));
+  assert.deepEqual(rows[0].map((b) => b.text), ['1️⃣', '2️⃣', '3️⃣', '4️⃣']);
+  assert.deepEqual(rows.slice(0, 2).flat().map((b) => b.callbackData), FILMS.slice(0, 8).map((f) => `m:${f.id}`));
+  assert.deepEqual(rows[2].map((b) => b.callbackData), ['e:rire:1:n', 'e:rire:1:r']);
+  assert.deepEqual(rows[3].map((b) => b.callbackData), ['e:rire:2:p', 'e:menu']);
+  assert.ok(rows.flat().every((b) => b.text.length <= 32 && /^[\w\-:.|/=+#@]{1,64}$/.test(b.callbackData)));
+});
+
+test('envies : tri « mieux notés » et « récents »', async () => {
+  const { sent, h, calls } = setupEnvies(FILMS);
+  await cb(h, 'e:rire:1:n');
+  assert.equal(calls.at(-1).sort_by, 'vote_average.desc');
+  assert.equal(calls.at(-1)['vote_count.gte'], 1000);
+  assert.match(sent.at(-1).text, /mieux notés/);
+  assert.deepEqual(sent.at(-1).o.buttons[2].map((b) => b.callbackData), ['e:rire:1:p', 'e:rire:1:r']);
+  await cb(h, 'e:rire:1:r');
+  assert.equal(calls.at(-1).sort_by, 'primary_release_date.desc');
+  assert.match(calls.at(-1)['primary_release_date.lte'], /^\d{4}-\d{2}-\d{2}$/);
+  await cb(h, 'e:emotion:1:zz'); // tri inconnu : tri par défaut de l'envie (Émotion = mieux notés)
+  assert.equal(calls.at(-1).sort_by, 'vote_average.desc');
 });
 
 test('envies : l\'animation japonaise est écartée (catalogue anime de Kurosu)', async () => {
@@ -347,11 +369,12 @@ test('envies : boutons (menu, page suivante, retour au début, envie inconnue)',
   assert.match(sent.at(-1).text, /envie de quoi/);
   await cb(h, 'e:frissons');
   assert.equal(calls.at(-1).with_genres, 27);
-  await cb(h, 'e:frissons:3');
+  await cb(h, 'e:frissons:3:p');
   assert.equal(calls.at(-1).page, 3);
-  assert.deepEqual(sent.at(-1).o.buttons.at(-1)[0].callbackData, 'e:frissons:4');
-  await cb(h, `e:frissons:${E.PAGES_MAX}`);
-  assert.equal(sent.at(-1).o.buttons.at(-1)[0].callbackData, 'e:frissons:1');
+  assert.match(sent.at(-1).text, /page 3/);
+  assert.deepEqual(sent.at(-1).o.buttons.at(-1)[0].callbackData, 'e:frissons:4:p');
+  await cb(h, `e:frissons:${E.PAGES_MAX}:n`);
+  assert.equal(sent.at(-1).o.buttons.at(-1)[0].callbackData, 'e:frissons:1:n');
   await cb(h, 'e:frissons:999');
   assert.equal(calls.at(-1).page, 1);
   await cb(h, 'e:menu');
@@ -366,4 +389,103 @@ test('envies : aucun résultat et anglais', async () => {
   store.user('u1').lang = 'en';
   await dm('/mood chills');
   assert.match(sent.at(-1).text, /No result for "Chills"/);
+});
+
+// ——— Précision et ergonomie téléphone ———
+
+test('listes : note masquée si trop peu de votes, décimale française, anglais', () => {
+  assert.equal(F.listLine({ title: 'A', release_date: '2026-01-01', vote_average: 7.9, vote_count: 3 }, 0, 'fr'), '1. A (2026)');
+  assert.equal(F.listLine({ title: 'B', release_date: '2020-01-01', vote_average: 7.94, vote_count: 900 }, 1, 'fr'), '2. B (2020) · ⭐ 7,9');
+  assert.equal(F.listLine({ title: 'B', release_date: '2020-01-01', vote_average: 7.94, vote_count: 900 }, 1, 'en'), '2. B (2020) · ⭐ 7.9');
+});
+
+test('dates courtes et drapeaux', () => {
+  assert.equal(F.shortDate('2026-12-18', 'fr'), 'ven. 18 déc.');
+  assert.equal(F.shortDate('2026-12-18', 'en'), 'Fri 18 Dec');
+  assert.equal(F.shortDate('', 'fr'), '');
+  assert.equal(F.flag('CM'), '🇨🇲');
+  assert.equal(F.flag('x'), '🌍');
+});
+
+test('boutons numérotés : 4 par ligne, 10 au plus', () => {
+  const ten = Array.from({ length: 12 }, (_, i) => ({ id: i }));
+  const rows = F.numberButtons(ten, button);
+  assert.deepEqual(rows.map((r) => r.length), [4, 4, 2]);
+  assert.equal(rows[2][1].text, '🔟');
+  assert.equal(rows[2][1].callbackData, 'm:9');
+});
+
+const NOW = Date.parse('2026-11-26T12:00:00Z');
+function setupSorties({ pool, dates }) {
+  const calls = [];
+  const s = setup({
+    now: () => NOW,
+    tmdb: {
+      discover: async (p) => { calls.push(p); return pool; },
+      releaseDates: async (id) => { if (dates[id] === 'boom') throw new Error('TMDB 500'); return dates[id] || []; },
+    },
+  });
+  return { ...s, calls };
+}
+const rd = (country, ...list) => [{ iso_3166_1: country, release_dates: list.map(([type, d]) => ({ type, release_date: `${d}T00:00:00.000Z` })) }];
+
+test('/bientot : demande le pays la première fois, puis sorties datées dans ce pays', async () => {
+  const pool = [
+    { id: 1, title: 'Avengers : Doomsday', release_date: '2026-12-16' },
+    { id: 2, title: 'La La Land', release_date: '2016-12-01' }, // ressortie : exclue
+    { id: 3, title: 'Dune : Troisième partie', release_date: '2026-12-16' },
+    { id: 4, title: 'Sans date', release_date: '2026-11-01' }, // déjà sorti, aucune date à venir : exclu
+    { id: 5, title: 'Erreur TMDB', release_date: '2026-12-30' }, // releaseDates en erreur : repli sur la date principale
+    { id: 6, title: 'Demain', release_date: '2026-11-27' },
+  ];
+  const dates = { 1: rd('CM', [3, '2026-12-18']), 3: rd('CM', [1, '2026-12-01'], [3, '2026-12-04']), 4: rd('FR', [3, '2026-12-10']), 5: 'boom' };
+  const { sent, dm, h, calls } = setupSorties({ pool, dates });
+  await dm('/bientot');
+  assert.match(sent.at(-1).text, /Dans quel pays/);
+  assert.equal(calls.length, 0);
+  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'P', data: 'c:CM:b' } });
+  assert.equal(calls[0].region, 'CM');
+  assert.equal(calls[0]['release_date.gte'], '2026-11-26');
+  assert.equal(calls[0]['release_date.lte'], '2027-01-10');
+  const m = sent.at(-1);
+  assert.match(m.text, /🇨🇲 CM/);
+  const lines = m.text.split('\n').filter((l) => /^\d+\./.test(l));
+  assert.deepEqual(lines, [
+    '1. **demain** · Demain',
+    '2. **ven. 4 déc.** · Dune : Troisième partie',
+    '3. **ven. 18 déc.** · Avengers : Doomsday',
+    '4. **mer. 30 déc.** · Erreur TMDB',
+  ]);
+  assert.deepEqual(m.o.buttons[0].map((b) => b.callbackData), ['m:6', 'm:3', 'm:1', 'm:5']);
+  assert.equal(m.o.buttons.at(-1)[0].callbackData, 'c:_:b');
+  // Pays mémorisé : plus de question
+  await dm('/bientot');
+  assert.match(sent.at(-1).text, /Prochaines sorties/);
+});
+
+test('/pays sans code : suggestions ; « changer » redemande ; /pays XX mémorise', async () => {
+  const { sent, dm, h, store } = setupSorties({ pool: [], dates: {} });
+  await dm('/pays');
+  const flat = sent.at(-1).o.buttons.flat();
+  assert.equal(flat.length, 8);
+  assert.ok(flat.every((b) => b.text.length <= 32));
+  assert.ok(flat.some((b) => b.text === '🇨🇲 Cameroun' && b.callbackData === 'c:CM:'));
+  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'P', data: 'c:CM:' } });
+  assert.match(sent.at(-1).text, /🇨🇲 CM/);
+  assert.equal(store.user('u1').countryChosen, true);
+  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'P', data: 'c:_:b' } });
+  assert.match(sent.at(-1).text, /Dans quel pays/);
+  await dm('/bientot');
+  assert.match(sent.at(-1).text, /Aucune sortie/);
+  const n = sent.length;
+  await h.handle({ type: 'callback.received', data: { from: 'u1', chatId: 'u1', msgId: 'P', data: 'c:zz:b' } });
+  assert.equal(sent.length, n); // code invalide ignoré
+});
+
+test('recherche ambiguë : liste numérotée et boutons numéros', async () => {
+  const many = [1, 2, 3].map((i) => ({ id: i, title: `Dune ${i}`, release_date: `198${i}-01-01` }));
+  const { sent, dm } = setup({ tmdb: { searchMovie: async () => many } });
+  await dm('/film Dun');
+  assert.match(sent.at(-1).text, /1\. Dune 1 \(1981\)/);
+  assert.deepEqual(sent.at(-1).o.buttons[0].map((b) => b.text), ['1️⃣', '2️⃣', '3️⃣']);
 });

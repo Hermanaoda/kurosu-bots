@@ -61,15 +61,21 @@ function trouverEnvie(texte) {
   return ENVIES.find((e) => norm(e.cle) === q || Object.values(NOMS).some((n) => norm(n[e.cle][0]) === q)) || null;
 }
 
+// Tris proposés pour affiner une envie (codes courts : ils voyagent dans le callbackData).
+const TRIS = ['p', 'n', 'r']; // populaires, mieux notés, récents
+const triParDefaut = (e) => (e.tri === 'note' ? 'n' : 'p');
+const triValide = (tri, e) => (TRIS.includes(tri) ? tri : triParDefaut(e));
+
 /** Paramètres /discover/movie de l'envie (mêmes seuils que Kurosu, server/sources/tmdb.js). */
-function parametresDiscover(e, { language, page = 1 }) {
+function parametresDiscover(e, { language, page = 1, tri, aujourdhui = new Date().toISOString().slice(0, 10) }) {
+  const t = triValide(tri, e);
   return {
     language,
     page,
     with_genres: e.genre || undefined,
-    ...(e.tri === 'note'
-      ? { sort_by: 'vote_average.desc', 'vote_count.gte': 1000 } // assez de votes : pas de 10/10 à 3 votes
-      : { sort_by: 'popularity.desc', 'vote_count.gte': 100 }),
+    ...(t === 'n' && { sort_by: 'vote_average.desc', 'vote_count.gte': 1000 }), // assez de votes : pas de 10/10 à 3 votes
+    ...(t === 'p' && { sort_by: 'popularity.desc', 'vote_count.gte': 100 }),
+    ...(t === 'r' && { sort_by: 'primary_release_date.desc', 'primary_release_date.lte': aujourdhui, 'vote_count.gte': 50 }), // déjà sortis, avec un minimum d'avis
     ...(e.temps && { 'with_runtime.lte': e.temps, 'with_runtime.gte': 40 }), // 40 min : sans les courts-métrages
   };
 }
@@ -88,4 +94,4 @@ function boutonsEnvies(lang, btn) {
 
 const pageSuivante = (page) => (page >= PAGES_MAX ? 1 : page + 1);
 
-module.exports = { ENVIES, envie, nom, phrase, libelle, trouverEnvie, parametresDiscover, estUnAnime, boutonsEnvies, pageSuivante, PAGES_MAX };
+module.exports = { TRIS, triParDefaut, triValide, ENVIES, envie, nom, phrase, libelle, trouverEnvie, parametresDiscover, estUnAnime, boutonsEnvies, pageSuivante, PAGES_MAX };
